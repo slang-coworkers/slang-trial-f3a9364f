@@ -18,8 +18,8 @@ Your PR needs to be formatted according to our coding style.
 
 The formatting script requires these tools:
 
-- **clang-format** 17-18 (for C++ files)
-- **gersemi** 0.21-0.22 (for CMake files)
+- **clang-format** 17.x only (>= 17, < 18) (for C++ files)
+- **gersemi** 0.21.x only (>= 0.21, < 0.22) (for CMake files)
 - **prettier** 3+ (for YAML/JSON/Markdown files)
 - **shfmt** 3+ (for shell scripts)
 
@@ -39,18 +39,32 @@ Note: If pip install fails with externally-managed-environment error, use `--bre
 
 **macOS (Homebrew):**
 
+Homebrew's default `clang-format` and `gersemi` formulas track upstream latest, which is usually newer than the pinned versions above. Install the pinned versions explicitly:
+
 ```bash
-brew install clang-format gersemi prettier shfmt
+brew install llvm@17 python3 prettier shfmt
+export PATH="$(brew --prefix llvm@17)/bin:$PATH"
+python3 -m pip install gersemi==0.21.0
 ```
+
+Note: `llvm@17` is keg-only, so its `clang-format` binary is not symlinked onto your default `PATH` — prepend `$(brew --prefix llvm@17)/bin` as shown above (or add it to your shell profile) before running `./extras/formatting.sh`.
+
+Note: If pip install fails with externally-managed-environment error, use `--break-system-packages` flag or create a virtual environment.
 
 You can also use `./extras/formatting.sh --check-only` to verify formatting without modifying files.
 
 ## Labeling your PR
 
-All PRs needs to be labeled as either "pr: non-breaking" or "pr: breaking".
-Add the "pr: breaking" label to your PR if you are introducing public API changes that breaks ABI compabibility,
+All PRs needs to be labeled as either "pr: non-breaking" or "pr: breaking change".
+Add the "pr: breaking change" label to your PR if you are introducing public API changes that breaks ABI compabibility,
 or you are introducing changes to the Slang language that will cause the compiler to error out on existing Slang code.
 It is rare for a PR to be a breaking change.
+
+## Code Craft and PR Descriptions
+
+`CLAUDE.md` is the canonical guide. Read its Code craft section before you change code, and write
+the PR description in the four-section format from its PR Workflow section (Motivation,
+Approach, Key choices, Evidence; `Fixes #N`; one `AI assistance:` line).
 
 ## Debugging
 
@@ -76,8 +90,10 @@ If the changes you are making is not specific to a particular GPU target, you ca
 by writing the following as the first line of your test shader:
 
 ```
-//TEST:COMPARE_COMPUTE(filecheck-buffer=CHECK):-output-using-type -cpu
+//TEST:COMPARE_COMPUTE(targets=cpu, filecheck-buffer=CHECK):-output-using-type
 ```
+
+Choose the target of a `COMPARE_COMPUTE` line with the `targets=` option (for example `targets=cpu`, `targets=vk`, `targets=cuda`, `targets=all`). Do not use the arguments `-cpu`, `-vk`, `-cuda`, `-metal`, `-wgpu`, `-llvm` or `-emit-spirv-via-glsl`; `slang-test` gives a warning for them.
 
 See `tests/language-feature/lambda/lambda-0.slang` for a full example.
 

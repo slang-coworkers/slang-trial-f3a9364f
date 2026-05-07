@@ -116,6 +116,19 @@ Functions that are only needed within that one source file can be marked `static
 
 ### Includes
 
+Cross-directory project-internal includes should name a header from an include root and should not
+use `../` to traverse directories. The `source/` directory is an include root, so cross-module
+includes should use paths such as:
+
+```c++
+#include "compiler-core/slang-source-loc.h"
+#include "core/slang-string.h"
+```
+
+Targets that consume headers under another project directory, such as `tools/` or `examples/`,
+should expose that directory through their CMake include directories and use paths relative to that
+root. Prefer a private include directory unless it is part of the target's public interface.
+
 In general, includes should be grouped as follows:
 
 * First, the correspodning feature/module header, if we are in a source file
@@ -190,6 +203,14 @@ void maybeAppendExtraNames(std::vector<Name>& ioNames);
 ```
 
 Public C APIs will prefix all symbol names while following the casing convention (e.g. `SlangModule`, `slangLoadModule`, etc.).
+
+### Internal `spirv_asm` result registers
+
+Result registers named inside a `spirv_asm` block in the core module (the `*.meta.slang` files) must be given a `__` prefix, e.g. `%__result` rather than `%result`.
+The SPIR-V emitter emits an `OpName` for every named `spirv_asm` register, so an un-prefixed internal name such as `%result` surfaces in the generated module's debug names where it can be mistaken for a user symbol.
+The `__` prefix marks these names as compiler-internal, matching the convention above for other not-for-normal-use core-module identifiers.
+This is enforced at parse time: the parser asserts that every named `spirv_asm` register in core-module code begins with `__`.
+User-authored `spirv_asm` blocks are unaffected — they may name registers however they like.
 
 ### Enums
 
@@ -272,8 +293,26 @@ Comments and Documentation
 --------------------------
 
 You probably know the drill: comments are good, but an out-of-date comment can be worse than no comment at all.
-Try to write comments that explain the "why" of your code more than the "what."
+The Code craft section of [CLAUDE.md](../../CLAUDE.md) gives the rules for comments, names, diagnostics and design that reviewers apply to every contributor.
 When implementing a textbook algorithm or technique, it may help to imagine giving the reviewer of your code a brief tutorial on the topic.
+
+Comments explain contracts, rationale, invariants, risks, units, ownership, synchronization, specification linkage and non-obvious constraints.
+They do not narrate syntax, restate names, record history or authorship, quote a review thread, or compensate for unclear code.
+A comment stays understandable without a private bug, chat, prompt or pull request.
+A `TODO` names an issue or a removal condition.
+Commented-out code is deleted; version control keeps it.
+Extra context and deep dives go in the issue, the design note or the review thread, not the comment.
+
+Reviewers (and the clarity review skills under `.claude/skills/`) apply this test to every added comment:
+
+1. Does it tell a competent reader something the code does not show?
+2. Will it stay true after a routine refactor?
+3. Is it in the narrowest durable place (the declaration, not a call site; the type, not one function that uses it)?
+4. Could better naming, types, structure or a test replace it?
+
+If the answers are no, no, no, yes: delete the comment and improve the code.
+If 1 is yes but 3 is no, move it.
+A comment stays only when it passes 1 and 2 and cannot be replaced (4 is no).
 
 In cases where comments would benefit from formatting, use Markdown syntax.
 We do not currently have a setup for extracting documentation from comments, but if we add one we will ensure that it works with Markdown.

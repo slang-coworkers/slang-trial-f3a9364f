@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: The Khronos Group, Inc.
+SPDX-License-Identifier: CC-BY-4.0
+-->
+
 # CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -31,13 +36,24 @@ On non-Windows platforms (Linux/macOS), run cmake directly to build:
 cmake --preset default
 
 # Configure with visual studio 2022 settings (Preferred on Windows)
-# On Windows, include -DSLANG_IGNORE_ABORT_MSG=ON to suppress
-# modal abort dialogs during unattended/LLM-driven builds.
+# On Windows, SLANG_IGNORE_ABORT_MSG is ON by default, so CRT assertions,
+# abort() and crashes print to stderr and exit instead of opening modal
+# dialogs during unattended/LLM-driven builds and test runs. Pass
+# -DSLANG_IGNORE_ABORT_MSG=OFF to get the dialogs back, for example to attach
+# a debugger.
 # Use -DSLANG_EMBED_CORE_MODULE=OFF to keep core module compilation separate
 # from C++ source compilation. This way errors in *.meta.slang files (e.g.
-# hlsl.meta.slang) do not break the C++ build — slangc and slang-test still
-# compile successfully and the module errors surface at runtime instead.
-cmake.exe --preset vs2022 -DSLANG_IGNORE_ABORT_MSG=ON -DSLANG_EMBED_CORE_MODULE=OFF
+# hlsl.meta.slang) do not break the C++ compile — slangc and slang-test still
+# compile successfully, and the module errors are reported by the separate
+# `slang-bootstrap -compile-core-module` step instead.
+# Those errors still fail the build, though: generate_core_module_cache is an
+# ALL target that depends on generate_core_module (source/slang/CMakeLists.txt),
+# generate_core_module runs the bootstrap compile
+# (source/slang-core-module/CMakeLists.txt), and slangc itself takes
+# `REQUIRES generate_core_module_cache`, so even `--target slangc` runs it.
+# What OFF buys you is a clean separation of meta-source errors from C++
+# compilation errors, not a build that ignores meta-source errors.
+cmake.exe --preset vs2022 -DSLANG_EMBED_CORE_MODULE=OFF
 
 # Build Release/Debug binaries.
 # It can take from 5 minutes to 20 minutes depending on the machine.
@@ -89,11 +105,161 @@ if (auto foo = as<IRFoo>(inst))
 
 For variables that are set but never read outside an `if` (e.g., a plain local variable), use `SLANG_UNUSED(var)` with a comment explaining why.
 
+### Code craft
+
+These rules apply to every change, by people and agents, and reviewers check them. The C++ subset,
+file layout and naming conventions are in `docs/design/coding-conventions.md`.
+
+Design follows the principled path, not the minimal-edit-distance path: the goal is a correct
+representation that is robust by construction, even when that means a larger rework.
+
+- **Fix the cause where it starts.** When a later phase meets a wrong shape, fix the phase that made
+  it. A bug that shows up in emit usually starts upstream, in an IR pass, legalization,
+  specialization, lowering or the AST/IR representation. Handle the whole class of inputs and their
+  siblings, not only the case that failed. The front end decides semantic validity, target support
+  and layout. An IR pass diagnoses only a target limit that appears after lowering, such as a
+  resource local that a lowering pass creates, and emitters only print the IR. Of the correct
+  designs, choose the simplest.
+- **Assert what cannot happen.** If the design says a shape cannot occur, assert it: `SLANG_ASSERT`
+  where the shape is built, `SLANG_RELEASE_ASSERT` for out-of-contract input to a helper. Do not
+  return a default or write a branch for it. A guard that correct input never reaches is dead code.
+  A shape that a user can write gets a diagnostic. Code that runs only after a reported error keeps
+  a quiet guard, because an assert there turns the reported error into a crash.
+- **Weigh each addition by its real risk and cost.** Do not add a guard, test hardening or comment
+  for a failure that an earlier diagnostic, the test harness or CI already catches. Code on a hot
+  path, such as name lookup, does no work that only rare cases need. Verify an automated reviewer's
+  claim before you act on it, and stop when its suggestions do not converge.
+- **Write each piece of logic once.** Repeated logic moves into one documented routine. Before you
+  write a helper, look for one in `slang-ast-type.h`, `slang-ir-util.h` and the other `*-util.h`
+  headers. A new kind of construct gets the same infrastructure as its peers. A routine has one
+  purpose: a parameter that the routine tests to choose its path means two routines. Map or
+  classify a thing in one place, and delete the code that a change makes unreachable.
+  New code follows the conventions of the code around it. A fact is documented once, in its home,
+  and other text links to it. A generated file changes only through its generator.
+- **Put meaning in types.** Distinct cases are distinct types, enums or optionals, not flags,
+  sentinel values or names. IR facts are attributes or decorations, not extra positional operands.
+  A value has one representation: two spellings that mean the same thing are built the same way,
+  and a key→value set is read by key, not by position.
+- **Names say exactly what the thing is.** Use the project's established term. `get` cannot fail;
+  `find` and `tryGet` can.
+- **Keep control flow flat.** Put the early-outs first. One condition goes in each `if`. Give a
+  value a name once and test the name; do not repeat a sub-expression inside and around a
+  condition. Write the common case as the straight path. Each early-out asserts its precondition or
+  has a comment that says when the case occurs and why the handling is correct.
+- **Change only what was asked.** One PR solves one problem: a fix, a new restriction and an
+  extension go in separate PRs, and a breaking change waits for a maintainer decision. Code that you
+  move or rewrite meets the current standards. Do what a reviewer asked and what your reply
+  promised. Keep a behavior change only if you can name the test that fails without it. Before you
+  keep a change, ask whether the problem says that the representation is wrong.
+
+**Unprincipled-fix check.** A fix is unprincipled when it repairs a shape after the fact instead of
+fixing the producer. Before you finish a compiler change, list each new helper, fallback and special
+case in the diff, and the existing mechanism it overlaps with. For each one, name the input shape,
+the function that produces it, and the test that fails without it. Each of these patterns is
+unprincipled until you show that the shape is valid input and that this layer owns the logic: a
+custom equivalence check over `DeclRef`, `Val`, `Type` or witness values; syntax rebuilt from
+checked semantic values; a helper that redoes substitution, lookup, generic solving or lowering for
+one case; a walk over operands, substitutions or IR users to recover context; a consumer that
+patches the output of an earlier phase; a special case for one subclass, magic name, argument index
+or entry order.
+
+Fix the producer so that `substitute`, `resolve` and the canonical builders make the values
+identical. When practical, remove the change and run the smallest failing test to find the real
+break. Passing tests alone do not justify the change. If it stays, the Process report says why the
+shape is valid and why this layer owns it, with a code trace from producer to consumer.
+
+Comments and text:
+
+- **A doc comment states the contract.** It says what the declaration is or does and what it
+  promises, in complete sentences, with an example when the behavior is not obvious. It does not
+  say how it is implemented, who calls it, or which pass makes its input: if a change in a caller
+  can make the comment wrong, the comment is wrong. Write a one-line brief, a blank line, then the
+  details. Implementation notes go inside the body; the comment directly above a declaration is
+  its doc comment.
+
+  ```cpp
+  /// Find the loop that encloses `stmt`.
+  ///
+  /// Returns null when `stmt` is not inside a loop.
+  ```
+
+- **An implementation comment explains the why.** It states the problem, the strategy, and why the
+  strategy is better than the reasonable alternatives. It describes the code as it is now, with no
+  issue numbers, PR numbers, dates or history of the change. It is descriptive and in the present
+  tense, with "we" or a named thing as the subject ("We split X into Y because Z"), not a bare
+  "This". It finishes the thought. If one line needs several paragraphs of justification, change
+  the code instead: extract a named helper, assert the invariant, or simplify the condition.
+  It does not repeat what the code, an assert or a name says, or describe code that lives elsewhere.
+- **Every statement is precise and true.** Do not justify a behavior with "as in C++" or "as DXC
+  does". Only an actor can act: write "the compiler rejects", not "the language rejects". Do not put
+  an untested claim in a reply or a document: cite compiler output, a CI log or the normative
+  specification. User-facing prose is plain: short sentences, each term defined before use.
+- **A diagnostic says what is wrong.** Its message names the construct that caused the problem. A
+  note can show related code or why the check failed, and a help line can suggest a fix. No part
+  gives commands, design rationale, references to other languages, or flags and file extensions
+  that are not part of the problem or its fix. It states the current status, such as "(allowed for
+  compatibility)", not the history. Each conflicting part gets its own span, and a diagnostic about
+  where a construct appears does not hide the errors inside it. A new restriction on code that
+  compiled before starts as a warning. The parser diagnoses only syntax.
+
+Review comments and PR text are descriptive too. The command form is only for procedures, such as
+build steps.
+
+Language changes:
+
+- **Follow the language evolution process.** The spec's
+  `specification/introduction-language-evolution.md` says which changes need a proposal, and such a
+  change waits until its proposal is approved. A change that rejects code that compiled before, or
+  changes what it means, takes effect only from an unreleased language version. Under released
+  versions the compiler keeps the old behavior and warns, and
+  `docs/user-guide/11-language-version.md` lists the change. The reference text is settled first,
+  in a linked spec PR, and the code and tests implement it.
+- **Design for the long term.** A feature exposes only what its targets can implement, shows a
+  hidden runtime cost in its spelling, and can grow into the general mechanism without a breaking
+  change. A declaration requires exactly the capability atoms it uses. New syntax accepts only the
+  forms it lists: loosening a rule later is compatible, tightening it is not. Code with a sensible
+  meaning gets support, not a new diagnostic.
+- **Each concept has one definition.** Every construct and API uses it, and paired constructs behave
+  alike. The compiler does not fold, and tests do not pin, a result that a target may define
+  differently, such as an oversized shift. No result depends on the host toolchain, C library or
+  locale. A command-line option only fills a default that the source leaves open.
+- **Tests pin the semantics.** A test checks the observable result at the layer that implements it,
+  not only that the code compiles. It compares equivalent spellings value by value and covers each
+  variant, such as each language version. A check that a downstream compiler or driver makes
+  unreliable is removed with a comment that says why, not weakened.
+- **The reference describes the language as it is.** A page true to the current compiler lands now
+  and is refined later. It covers every accepted construct, shows a deprecated form only in a remark
+  that names its replacement, and states no accidental behavior as a rule. It is target-independent
+  and states a few orthogonal rules, with examples in their own section.
+
 ### PR Workflow
 
 1. **Format your code**: Run `./extras/formatting.sh` before committing
-2. **Label your PR**: Use "pr: non-breaking" (default) or "pr: breaking" (for ABI/language breaking changes)
+2. **Label your PR**: Use "pr: non-breaking" (default) or "pr: breaking change" when existing code can stop compiling or change what it does (see `CONTRIBUTING.md`); the PR description names each silent change of behavior
 3. **Include tests**: Add regression tests as `.slang` files under `tests/`
+4. **Write the PR description in four sections**, each at most three lines, under 1,500
+   characters in total. The description becomes the squash commit message, so it is written for
+   `git log`, not for the review thread. `.github/PULL_REQUEST_TEMPLATE.md` carries the headings:
+
+   1. **Motivation** — the problem or, for a bug, the root cause. It makes sense without opening
+      the issue.
+   2. **Approach** — where the change sits in the architecture, and why there.
+   3. **Key choices** — where another engineer might decide differently, and what affects future
+      maintainers (a field made private, an invariant now behind an accessor, a format or ABI
+      touched).
+   4. **Evidence** — tests added and run, and what was not run and why.
+
+   Then `Fixes #N` and one `AI assistance:` line (`None`, `Editorial`, or `Substantive: <tool>,
+   verified by <tests or checks>`; see CONTRIBUTING.md). No tables, logs, file-by-file notes or
+   `<details>` blocks: a collapsed block still lands in the squash commit. The process report —
+   per-change reasoning, code traces, and the input-shape check from the Problem-Solving
+   Methodology — goes in a PR comment (the coworkers' explain-diff comment is one), where reviewers
+   read it and `git log` does not. The title is `component: imperative summary`, under 72
+   characters.
+
+   Keep a scratch log while you work: the problem and an example, blockers, how one fix exposes the
+   next, the fix for each issue and why it is principled, and the alternatives you rejected.
+   Distill it into the process-report comment, and do not commit it.
 
 ### Testing
 
@@ -101,7 +267,7 @@ slang-test must run from repository root
 
 ```bash
 # Run all tests with multiple servers (takes from 10 to 30 minutes)
-./build/Release/bin/slang-test -use-test-server -server-count 8
+./build/Release/bin/slang-test -use-test-server
 
 # Run specific test
 # The test file must be placed under "tests/" directory
@@ -113,16 +279,17 @@ slang-test must run from repository root
 
 **Writing Tests Without GPU**:
 
-- Use CPU compute: `//TEST:COMPARE_COMPUTE(filecheck-buffer=CHECK):-cpu -output-using-type`
+- Use CPU compute: `//TEST:COMPARE_COMPUTE(targets=cpu, filecheck-buffer=CHECK):-output-using-type`
 - Use interpreter: `//TEST:INTERPRET(filecheck=CHECK):`
+- Choose the target of a `COMPARE_COMPUTE` line with the `targets=` option (for example `targets=cpu`, `targets=vk`, `targets=cuda`, `targets=all`). Do not use the arguments `-cpu`, `-vk`, `-cuda`, `-metal`, `-wgpu`, `-llvm` or `-emit-spirv-via-glsl`; `slang-test` gives a warning for them.
 - Example test structure in `tests/language-feature/lambda/lambda-0.slang`
 
 **Diagnostic Tests** (see `docs/diagnostics.md` for full details):
 
-Use `// DIAGNOSTIC_TEST:SIMPLE(diag=CHECK):` as the test directive to verify that the compiler emits expected diagnostics. Annotations in comments match against compiler output by message text, severity, or error code. Carets align to columns on the preceding source line:
+Use `//TEST:SIMPLE(diag=CHECK):` as the test directive to verify that the compiler emits expected diagnostics. Annotations in comments match against compiler output by message text, severity, or error code. Carets align to columns on the preceding source line:
 
 ```slang
-//DIAGNOSTIC_TEST:SIMPLE(diag=CHECK):-target spirv
+//TEST:SIMPLE(diag=CHECK):-target spirv
 int foo = undefined;
 //CHECK: E01234
 //CHECK:  ^^^^^^^^^ error
@@ -146,8 +313,14 @@ int foo = undefined;
 
 **DO NOT USE** these options as they are unmaintained, unreliable or unnecessary:
 
-- slangc with `-dump-ast`, `-dump-intermediate-prefix`, `-dump-intermediates`, `-dump-ir-ids`, `-serial-ir`, `-dump-repro`, `-load-repro` and `-extract-repro`.
-- slang-test with `-category` and `-api`
+- slangc with `-dump-ast`, `-dump-intermediate-prefix`, `-dump-intermediates`,
+  `-dump-ir-ids`, `-serial-ir`, and `-dump-repro`.
+- slang-test with `-api`
+
+### Repro Tooling
+
+`-load-repro` and `-extract-repro` are specialized repro tools; use them when
+working on repro handling. Inputs are validated before use.
 
 ## Architecture Overview
 
@@ -156,12 +329,12 @@ int foo = undefined;
 **Compiler Pipeline**:
 
 - **Lexer** (`source/compiler-core/slang-lexer.cpp`): Tokenizes source code
-- **Preprocessor** (`source/slang/slang-preprocessor.cpp`): Handles #include, macros, conditionals
-- **Parser** (`source/slang/slang-parser.cpp`): Recursive descent parser producing AST
-- **Semantic Checker** (`source/slang/slang-check.cpp`): Type checking, name resolution, validation
-- **IR Generation** (`source/slang/slang-lower-to-ir.cpp`): Converts AST to Slang IR
-- **IR Passes** (`source/slang/slang-ir-*.cpp`): Optimization and lowering passes
-- **Code Emission** (`source/slang/slang-emit-*.cpp`): Target-specific code generation
+- **Preprocessor** (`source/slang/preprocessor/slang-preprocessor.cpp`): Handles #include, macros, conditionals
+- **Parser** (`source/slang/parser/slang-parser.cpp`): Recursive descent parser producing AST
+- **Semantic Checker** (`source/slang/slang-check.cpp`, `source/slang/semantic-checking/slang-check-*.cpp`): Type checking, name resolution, validation
+- **IR Generation** (`source/slang/lower-to-ir/slang-lower-to-ir.cpp`): Converts AST to Slang IR
+- **IR Passes** (`source/slang/ir-passes/slang-ir-*.cpp`): Optimization and lowering passes
+- **Code Emission** (`source/slang/emission/slang-emit-*.cpp`): Target-specific code generation
 
 **Key Directories**:
 
@@ -204,17 +377,41 @@ int foo = undefined;
 ### Adding New Language Features
 
 1. Update lexer for new tokens (`source/compiler-core/slang-lexer.cpp`)
-2. Extend parser for new syntax (`source/slang/slang-parser.cpp`)
-3. Add semantic analysis (`source/slang/slang-check-*.cpp`)
-4. Implement IR generation (`source/slang/slang-ir-*.cpp`)
-5. Add code generation for each target backend (`source/slang/slang-emit-*.cpp`)
+2. Extend parser for new syntax (`source/slang/parser/slang-parser.cpp`)
+3. Add semantic analysis (`source/slang/semantic-checking/slang-check-*.cpp`)
+4. Implement IR generation (`source/slang/lower-to-ir/slang-lower-to-ir.cpp`)
+5. Add code generation for each target backend (`source/slang/emission/slang-emit-*.cpp`)
 6. Write comprehensive tests under `tests/`
 
 ### Common Development Tasks
 
-- **Adding an IR instruction**: Update the Lua definition files in `source/slang/slang-ir-insts.lua`, then regenerate
+- **Adding an IR instruction**: Update the Lua definition files in `source/slang/ir/slang-ir-insts.lua`, then regenerate
 - **Adding a built-in function**: Add to appropriate module in `prelude/`
-- **Adding a new target**: Implement new emitter in `source/slang/slang-emit-*.cpp`
+- **Adding a new target**: Implement new emitter in `source/slang/emission/slang-emit-*.cpp`
+
+### Capability Atoms Documentation
+
+**`docs/user-guide/a4-02-reference-capability-atoms.md` is auto-generated — never edit it directly.**
+
+It is produced by `slang-capability-generator` from `source/slang/slang-capabilities.capdef`. To add or update a capability atom's description:
+
+1. Add or update the `///` doc comment immediately before the `def` or `alias` in `slang-capabilities.capdef`:
+   ```
+   /// My description here.
+   alias myatom = ...;
+   ```
+2. Regenerate the doc:
+   ```bash
+   cmake --build --preset debug --target slang-capability-generator
+   mkdir -p build/capgen-out
+   ./build/generators/Debug/bin/slang-capability-generator \
+       source/slang/slang-capabilities.capdef \
+       --target-directory build/capgen-out \
+       --doc docs/user-guide/a4-02-reference-capability-atoms.md
+   ```
+3. Commit the updated `slang-capabilities.capdef` and the regenerated `.md` together.
+
+Note: the `///` comment must be on the **public alias** (e.g. `alias node = _node;`), not on the internal `def _node : stage;` atom, for the description to appear under the public name.
 
 ### Modifying Public Headers (`include/`)
 
@@ -258,13 +455,12 @@ wrong-method dispatch for any caller compiled against an older header.
 slangc -dump-ir -target spirv-asm -o tmp.spv test.slang | python extras/split-ir-dump.py
 
 # Dump IR before/after a specific pass
-slangc -dump-ir-before lowerGenerics -dump-ir-after lowerGenerics -target spirv-asm -o tmp.spv test.slang > pass.dump
+slangc -dump-ir-before specializeModule -dump-ir-after specializeModule -target spirv-asm -o tmp.spv test.slang > pass.dump
 ```
 
 - Always combine `-dump-ir` with `-target` (otherwise compilation stops early) and `-o <file>` (otherwise target code mixes with IR on stdout)
 - Use `extras/split-ir-dump.py` to split large dumps into per-pass files. See `extras/split-ir-dump.md` for details.
 - You can insert `dumpIRToString()` in C++ code and write to a file with `File::writeAllText()` for ad-hoc inspection.
-- When debugging, focus on root causes in IR passes (specialization, inlining, type legalization, buffer lowering) rather than band-aid fixes in emit logic. The compiler philosophy is to keep emission simple and do heavy transforms in IR passes.
 
 #### InstTrace
 
@@ -291,8 +487,15 @@ On Windows, assertion failures normally open a modal dialog that blocks executio
 | `release-assert-only` | Skip debug-only assertions (`SLANG_ASSERT`, `SLANG_ASSERT_FAILURE`) and continue; `SLANG_RELEASE_ASSERT` still fires           |
 | _(unset)_             | Throws an exception                                                                                                            |
 
-The behavior on Windows after an exception is thrown is controlled by the CMake option `SLANG_IGNORE_ABORT_MSG`.
-This option is highly recommended for unattended automation with LLM workflow; it bakes the behavior into all built executables at compile time.
+On Windows, the CMake option `SLANG_IGNORE_ABORT_MSG`, which is ON by default, links an initializer into every
+executable and DLL that `slang_add_target` builds. It makes CRT assertions (`_ASSERTE`, STL debug checks,
+debug-heap checks such as `__acrt_first_block == header`), `assert()`, `abort()` and uncaught exceptions print
+a message naming the failing module to stderr and exit at once, instead of opening a modal dialog that blocks
+until someone clicks it. A crash such as an access violation exits with the exception code as its exit code,
+without the Windows Error Reporting or just-in-time debugger dialog. A CRT assertion still breaks into an
+attached debugger. The `system` mode above goes through `assert()`, so with this option it prints and exits as
+well. The default suits unattended automation with LLM workflow; configure with `-DSLANG_IGNORE_ABORT_MSG=OFF`
+when you want the modal dialogs, for example to attach a debugger. Toggling the option only relinks binaries.
 
 #### RTX Remix Testing
 
@@ -307,7 +510,7 @@ Use the `/repro-remix` skill or see `extras/repro-remix.md`.
 
 ### Language Server
 
-- Language Server Protocol implementation in `source/slang/slang-language-server.cpp`
+- Language Server Protocol implementation in `source/slang/language-server/slang-language-server.cpp`
 - Supports IntelliSense, completion, diagnostics, formatting
 - Used by VS Code and Visual Studio extensions
 
@@ -322,6 +525,60 @@ Use the `/repro-remix` skill or see `extras/repro-remix.md`.
 
 - The enum values starting with `kIROp_` are defined in a generated file, `build/source/slang/fiddle/slang-ir-insts-enum.h.fiddle`
 - `FIDDLE()` and `FIDDLE(...)` statements in AST node declarations indicate that additional source is generated and included from `build/source/slang/fiddle`, providing static type system and reflection metadata, visitor support, and serialization support.
+
+### Rebuilding after `hlsl.meta.slang` / `core.meta.slang` changes
+
+The core module source (`hlsl.meta.slang`, `core.meta.slang`, etc.) is embedded into the `slang-bootstrap` binary at compile time. After modifying these files, force CMake to observe the newer timestamp, regenerate the core-module headers through the build graph, then rebuild `slangc` with the preset/configuration you are using:
+
+```bash
+cmake -E touch source/slang/hlsl.meta.slang   # or whichever meta file changed
+cmake --build --preset <preset> --target generate_core_module_headers
+cmake --build --preset <preset> --target slangc
+```
+
+Use the same `<preset>` you use for the build, such as `debug`, `release`, or `releaseWithDebugInfo`. The `generate_core_module_headers` target invokes the correct `slang-bootstrap` binary for that host/configuration, including Windows `.exe` paths and non-Debug output directories.
+
+If you skip the `cmake -E touch` step the cached bootstrap binary may silently embed the OLD source, and diagnostics from the bootstrap step will not match the current source file — a sure sign the binary is stale.
+
+### HLSL named-constant emission rule
+
+**Never emit HLSL enum / named-constant values as hard-coded integers.** DXC maps named constants (attribute strings, flag identifiers, etc.) at parse time; if we bake in a numeric value and DXC later changes the internal mapping the generated HLSL will silently break.
+
+The correct pattern:
+
+1. **Define a Slang enum** (or a set of named intrinsic-backed constants) for each group of conceptual values (e.g. `NodeLaunch` mode, Barrier flag sets).
+2. **Store the name, not the integer, in the IR.** Use `IRStringLit` operands (as `NodeLaunchDecoration` does) or a `Ref<T>` / intrinsic-based accessor that preserves the identifier through to emission.
+3. **Provide a mapping function** in the HLSL emitter (`slang-emit-hlsl.cpp` or `slang-emit-c-like.cpp`) that converts the stored enum/string value back to the HLSL source name so that emitted code reads e.g. `[NodeLaunch("broadcasting")]` not `[NodeLaunch(0)]`.
+
+Examples of this pattern already in the codebase:
+
+- `NodeLaunchDecoration` stores the mode as `IRStringLit("broadcasting")` and the emitter re-emits the string verbatim.
+- Work-graph output record `Get()` returns `Ref<T>` backed by `__intrinsic_asm ".Get"` so the emitted HLSL says `.Get(i)` (an l-value in HLSL) rather than an integer offset.
+
+#### Pattern: emitting enum values as target named constants
+
+Use this when a Slang enum must be emitted as named constants rather than integers (e.g. `UAV_MEMORY` instead of `1`).
+
+1. **Define the C++ enum in `slang-type-system-shared.h`** (inside `namespace Slang`, plain `enum` not `enum class` so values implicitly convert to `int`). This header is transitively included by both the core-module source and the emitters.
+
+2. **Mirror it as a Slang enum in the appropriate `*.meta.slang` file**, pulling the actual values from C++ via `$(...)` splices so the two definitions stay in sync:
+
+   ```slang
+   enum MyFlags : uint { FlagA = $(MyFlags::FlagA), FlagB = $(MyFlags::FlagB) }
+   ```
+
+3. **Declare a `__intrinsic_op` converter in the `.meta.slang` file** to represent the enum-to-string conversion in the IR:
+
+   ```slang
+   __intrinsic_op(getEnumMyFlags)
+   int GetEnumMyFlags(MyFlags f);
+   ```
+
+   The mnemonic passed to `__intrinsic_op(...)` must exactly match the Lua key in the next step.
+
+4. **Register the new IR op in `slang-ir-insts.lua`** and add a stable ID in `slang-ir-insts-stable-names.lua`.
+
+5. **Emit the named-constant string in the target emitter** (e.g. `tryEmitInstExprImpl` in `slang-emit-hlsl.cpp`): keep the IR operation tied to the symbolic enum or intrinsic value, then map each accepted bit or value to its HLSL named-constant string and write it out with `m_writer->emit(...)`. Do not document or implement examples that recover HLSL source names from raw integer positions.
 
 ### Git commit message
 
