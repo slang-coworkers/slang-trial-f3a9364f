@@ -923,7 +923,7 @@ bool SemanticsVisitor::createInvokeExprForSynthesizedCtor(
     return false;
 }
 
-bool SemanticsVisitor::_canDefaultInitialize(
+bool SemanticsVisitor::_checkCanDefaultInitialize(
     Type* type,
     InitializerListExpr* fromInitializerListExpr,
     Expr** outToExpr)
@@ -977,11 +977,9 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
         }
         else
         {
-            // An interface-typed value cannot be default-initialized: the
-            // concrete type implementing the interface is not known, so
-            // there is no default value for it.
-            //
-            if (!_canDefaultInitialize(toType, fromInitializerListExpr, outToExpr))
+            // An interface-typed value has no default value: the concrete
+            // type implementing it is not known while checking.
+            if (!_checkCanDefaultInitialize(toType, fromInitializerListExpr, outToExpr))
                 return false;
 
             // If there wasn't an initialization
@@ -1122,12 +1120,10 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
             }
             for (UInt ee = 0; ee < elementCount; ++ee)
             {
-                // An element that the initializer list runs out of
-                // arguments for is default-initialized, which an
-                // interface-typed value cannot be.
-                //
+                // An element the list runs out of arguments for is
+                // default-initialized, which an interface-typed value cannot be.
                 if (ioArgIndex >= argCount &&
-                    !_canDefaultInitialize(toElementType, fromInitializerListExpr, outToExpr))
+                    !_checkCanDefaultInitialize(toElementType, fromInitializerListExpr, outToExpr))
                     return false;
 
                 Expr* coercedArg = nullptr;
@@ -1258,12 +1254,10 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
         {
             auto elementType = tupleType->getMember(ee);
 
-            // A member that the initializer list runs out of arguments for
-            // is default-initialized, which an interface-typed value cannot
-            // be.
-            //
+            // A member the list runs out of arguments for is
+            // default-initialized, which an interface-typed value cannot be.
             if (ioArgIndex >= argCount &&
-                !_canDefaultInitialize(elementType, fromInitializerListExpr, outToExpr))
+                !_checkCanDefaultInitialize(elementType, fromInitializerListExpr, outToExpr))
                 return false;
 
             Expr* coercedArg = nullptr;
@@ -1296,12 +1290,10 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
             //
             if (auto baseStructType = findBaseStructType(m_astBuilder, toStructDeclRef))
             {
-                // A base type that the initializer list runs out of
-                // arguments for is default-initialized, which an
-                // interface-typed value cannot be.
-                //
+                // A base type the list runs out of arguments for is
+                // default-initialized, which an interface-typed value cannot be.
                 if (ioArgIndex >= argCount &&
-                    !_canDefaultInitialize(baseStructType, fromInitializerListExpr, outToExpr))
+                    !_checkCanDefaultInitialize(baseStructType, fromInitializerListExpr, outToExpr))
                     return false;
 
                 Expr* coercedArg = nullptr;
@@ -1331,13 +1323,11 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
             {
                 auto fieldType = getType(m_astBuilder, fieldDeclRef);
 
-                // A field that the initializer list runs out of arguments
-                // for is filled from its own initializer if it has one, and
-                // default-initialized otherwise, which an interface-typed
-                // value cannot be.
-                //
+                // A field the list runs out of arguments for is filled from
+                // its own initializer if it has one, and default-initialized
+                // otherwise, which an interface-typed value cannot be.
                 if (ioArgIndex >= argCount && !fieldDeclRef.getDecl()->initExpr &&
-                    !_canDefaultInitialize(fieldType, fromInitializerListExpr, outToExpr))
+                    !_checkCanDefaultInitialize(fieldType, fromInitializerListExpr, outToExpr))
                     return false;
 
                 Expr* coercedArg = nullptr;

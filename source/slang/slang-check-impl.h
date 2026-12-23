@@ -1914,7 +1914,7 @@ public:
     /// i.e. we are only probing), when default initialization would leave an
     /// interface-typed value without its concrete type, which has no default
     /// value.
-    bool _canDefaultInitialize(
+    bool _checkCanDefaultInitialize(
         Type* type,
         InitializerListExpr* fromInitializerListExpr,
         Expr** outToExpr);
