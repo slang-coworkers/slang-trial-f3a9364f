@@ -2088,8 +2088,9 @@ bool SemanticsVisitor::_coerce(
         }
     }
 
-    // nullptr_t can be cast into any pointer type.
-    if (as<NullPtrType>(fromType) && as<PtrType>(toType))
+    // nullptr_t can be cast into any pointer type, including the native
+    // pointer types that back `NativeRef<T>`.
+    if (as<NullPtrType>(fromType) && (as<PtrType>(toType) || as<NativeRefType>(toType)))
     {
         if (outCost)
         {
