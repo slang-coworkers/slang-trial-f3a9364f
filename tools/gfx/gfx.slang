@@ -1114,9 +1114,9 @@ public struct GraphicsPipelineStateDesc
 
     public __init()
     {
-        program = {IShaderProgram()};
-        inputLayout = {IInputLayout()};
-        framebufferLayout = {IFramebufferLayout()};
+        program = nullptr;
+        inputLayout = nullptr;
+        framebufferLayout = nullptr;
         primitiveType = PrimitiveType::Triangle;
         depthStencil = {};
         rasterizer = {};
@@ -1705,7 +1705,7 @@ public interface IDebugCallback
 
 public struct SlangDesc
 {
-    public NativeRef<slang::IGlobalSession> slangGlobalSession = {slang::IGlobalSession()}; // (optional) A slang global session object. If null will create automatically.
+    public NativeRef<slang::IGlobalSession> slangGlobalSession = nullptr; // (optional) A slang global session object. If null will create automatically.
 
     public slang::SlangMatrixLayoutMode defaultMatrixLayoutMode = slang::SlangMatrixLayoutMode::SLANG_MATRIX_LAYOUT_ROW_MAJOR;
 
