@@ -1909,6 +1909,16 @@ public:
         InitializerListExpr* fromInitializerListExpr,
         UInt& ioArgIndex);
 
+    /// Can a value of `type` be default-initialized? Returns false, with a
+    /// diagnostic at `fromInitializerListExpr` (unless `outToExpr` is null,
+    /// i.e. we are only probing), when default initialization would leave an
+    /// interface-typed value without its concrete type, which has no default
+    /// value.
+    bool _checkCanDefaultInitialize(
+        Type* type,
+        InitializerListExpr* fromInitializerListExpr,
+        Expr** outToExpr);
+
     /// Coerce an initializer-list expression to a specific type.
     ///
     /// This reads one or more arguments from the initializer list
@@ -3595,6 +3605,17 @@ QualType getTypeForThisExpr(SemanticsVisitor* visitor, DeclRef<FunctionDeclBase>
 bool isUnsizedArrayType(Type* type);
 
 bool isInterfaceType(Type* type);
+
+// Would default-initializing a value of `type` default-initialize an
+// interface-typed (existential) value, which has no default value because
+// the concrete type implementing the interface cannot be known while
+// checking? When it would, `outInterfaceType` (if non-null) receives the
+// interface type at fault.
+bool typeWouldDefaultInitializeInterface(
+    ASTBuilder* astBuilder,
+    Type* type,
+    HashSet<Type*>& isVisit,
+    Type** outInterfaceType = nullptr);
 
 bool isImmutableBufferType(Type* type);
 

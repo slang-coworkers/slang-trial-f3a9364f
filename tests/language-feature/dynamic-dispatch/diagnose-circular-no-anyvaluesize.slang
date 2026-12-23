@@ -18,6 +18,11 @@ dyn interface IFoo
     float getValue();
 }
 
+struct SimpleImpl : IFoo
+{
+    float getValue() { return 1.0; }
+}
+
 // CHECK-NOT: internal error
 // CHECK: error[E41003]
 // CHECK: BadImpl
@@ -31,7 +36,7 @@ struct BadImpl : IFoo
 
 IFoo factory(uint id)
 {
-    return BadImpl();
+    return BadImpl(SimpleImpl());
 }
 
 RWStructuredBuffer<float> outputBuffer;

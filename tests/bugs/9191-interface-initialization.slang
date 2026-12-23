@@ -1,11 +1,11 @@
-// This test verifies that a warning is emitted if an interface
-// variable is initialized with defaults.
+// An interface type is existential: a value of that type may hold any type
+// that conforms to the interface, and which concrete type a value holds is
+// not known during semantic checking. There is therefore no default value
+// for an interface-typed object or field, and default-initializing one must
+// be diagnosed; a concrete conforming value must be provided instead, or
+// the variable must be left uninitialized.
 
 //DIAGNOSTIC_TEST:SIMPLE(diag=CHECK): -target hlsl -entry computeMain -stage compute
-
-//Disabled due to issue 9462
-//DISABLE_TEST:SIMPLE(filecheck=CHECK): -target spirv -entry computeMain -stage compute
-
 
 interface IHelper
 {
@@ -26,49 +26,104 @@ struct HelperImpl2 : IHelper
     int getVal() { return storedVal + 1; }
 }
 
-struct HelperImpl3 : IHelper
+// An interface-typed variable cannot be default-initialized.
+int testDirect(int val)
 {
-    int storedVal;
-
-    int getVal() { return storedVal + 2; }
+    IHelper ret = { };
+//CHECK:          ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:          ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
+    return ret.getVal();
 }
 
-IHelper test(int val)
+// An interface-typed field cannot have a default initializer.
+struct AggWithDefault
 {
-    // check for the presense of the warning
+    IHelper helper = { };
+//CHECK:             ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:             ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
+//CHECK:             ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:             ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
+}
 
-    IHelper ret = { };
-//CHECK:          ^ initializing an interface variable with defaults is deprecated and may cause unexpected behavior
-//CHECK:          ^ initializing an interface variable with defaults is deprecated and may cause unexpected behavior. Please provide a compatible initializer or leave the variable uninitialized
+int testFieldDefault(int val)
+{
+    AggWithDefault agg = { HelperImpl1(val) };
+    return agg.helper.getVal();
+}
 
-    switch (val % 4)
-    {
-    case 0:
-    {
-        IHelper ret2 = { HelperImpl1(val) };
-        ret = ret2;
-        break;
-    }
+// Aggregate initialization must provide a value for an interface-typed field.
+struct Aggregate
+{
+    int x;
+    IHelper helper;
+}
 
-    case 1:
-    {
-        IHelper ret2 = { HelperImpl2(val) };
-        ret = ret2;
-        break;
-    }
+int testAggregate(int val)
+{
+    Aggregate agg = { };
+//CHECK:            ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:            ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
+    return agg.x;
+}
 
-    case 2:
-    {
-        IHelper ret2 = { HelperImpl3(val) };
-        ret = ret2;
-        break;
-    }
+// The same holds for an interface-typed field reached through inheritance.
+struct Base
+{
+    IHelper helper;
+}
 
-    default:
-        break;
-    }
+struct Derived : Base
+/*CHECK:
+                 ^^^^ support for inheritance is unstable and will be removed in future language versions, consider using composition instead
+       ^ candidate: Derived.init(IHelper, int)
+*/
+{
+    int x;
+}
 
-    return ret;
+int testInherited(int val)
+{
+    Derived d = { };
+//CHECK:        ^ not enough arguments to call
+//CHECK:        ^ not enough arguments to call (got 0, expected 1)
+//CHECK:        ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:        ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
+    return d.x;
+}
+
+// The same holds for arrays of interface-typed elements with too few
+// initializers.
+int testArray(int val)
+{
+    IHelper arr[2] = { HelperImpl1(val) };
+//CHECK:             ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:             ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
+    return arr[0].getVal();
+}
+
+// A struct whose interface-typed fields all have concrete initializers can
+// still be initialized with fewer arguments than it has fields.
+struct AggAllDefaulted
+{
+    IHelper helper = HelperImpl2(1);
+    int y = 2;
+}
+
+// Interface-typed values keep working when initialized from a concrete type.
+int testValid(int val)
+{
+    IHelper a = HelperImpl1(val);
+    IHelper b = { HelperImpl2(val) };
+    IHelper c;
+    c = HelperImpl1(val);
+
+    Aggregate agg = { val, HelperImpl2(val) };
+    IHelper full[2] = { HelperImpl1(val), HelperImpl2(val) };
+
+    AggAllDefaulted partial = { HelperImpl1(val) };
+
+    return a.getVal() + b.getVal() + c.getVal() + agg.helper.getVal() +
+        full[1].getVal() + partial.y;
 }
 
 //TEST_INPUT:ubuffer(data=[0 0 0 0], stride=4):out,name=gOutputBuffer
@@ -78,7 +133,6 @@ RWStructuredBuffer<int> gOutputBuffer;
 void computeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
 {
     uint tid = dispatchThreadID.x;
-    IHelper helper = test(int(tid));
-    int outputVal = helper.getVal();
-    gOutputBuffer[tid] = outputVal;
+    int result = testValid(tid);
+    gOutputBuffer[tid] = result;
 }

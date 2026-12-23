@@ -923,6 +923,25 @@ bool SemanticsVisitor::createInvokeExprForSynthesizedCtor(
     return false;
 }
 
+bool SemanticsVisitor::_checkCanDefaultInitialize(
+    Type* type,
+    InitializerListExpr* fromInitializerListExpr,
+    Expr** outToExpr)
+{
+    HashSet<Type*> isVisit;
+    Type* interfaceType = nullptr;
+    if (!typeWouldDefaultInitializeInterface(m_astBuilder, type, isVisit, &interfaceType))
+        return true;
+
+    if (outToExpr)
+    {
+        getSink()->diagnose(Diagnostics::CannotDefaultInitializeInterface{
+            .type = interfaceType,
+            .initList = fromInitializerListExpr});
+    }
+    return false;
+}
+
 bool SemanticsVisitor::_readAggregateValueFromInitializerList(
     Type* inToType,
     Expr** outToExpr,
@@ -958,6 +977,11 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
         }
         else
         {
+            // An interface-typed value has no default value: the concrete
+            // type implementing it is not known while checking.
+            if (!_checkCanDefaultInitialize(toType, fromInitializerListExpr, outToExpr))
+                return false;
+
             // If there wasn't an initialization
             // expression to be found, then we need
             // to perform default initialization here.
@@ -1096,6 +1120,12 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
             }
             for (UInt ee = 0; ee < elementCount; ++ee)
             {
+                // An element the list runs out of arguments for is
+                // default-initialized, which an interface-typed value cannot be.
+                if (ioArgIndex >= argCount &&
+                    !_checkCanDefaultInitialize(toElementType, fromInitializerListExpr, outToExpr))
+                    return false;
+
                 Expr* coercedArg = nullptr;
                 bool argResult = _readValueFromInitializerList(
                     toElementType,
@@ -1223,6 +1253,13 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
         for (Index ee = 0; ee < tupleType->getMemberCount(); ++ee)
         {
             auto elementType = tupleType->getMember(ee);
+
+            // A member the list runs out of arguments for is
+            // default-initialized, which an interface-typed value cannot be.
+            if (ioArgIndex >= argCount &&
+                !_checkCanDefaultInitialize(elementType, fromInitializerListExpr, outToExpr))
+                return false;
+
             Expr* coercedArg = nullptr;
             bool argResult = _readValueFromInitializerList(
                 elementType,
@@ -1253,6 +1290,12 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
             //
             if (auto baseStructType = findBaseStructType(m_astBuilder, toStructDeclRef))
             {
+                // A base type the list runs out of arguments for is
+                // default-initialized, which an interface-typed value cannot be.
+                if (ioArgIndex >= argCount &&
+                    !_checkCanDefaultInitialize(baseStructType, fromInitializerListExpr, outToExpr))
+                    return false;
+
                 Expr* coercedArg = nullptr;
                 bool argResult = _readValueFromInitializerList(
                     baseStructType,
@@ -1278,9 +1321,18 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
                      toStructDeclRef,
                      MemberFilterStyle::Instance))
             {
+                auto fieldType = getType(m_astBuilder, fieldDeclRef);
+
+                // A field the list runs out of arguments for is filled from
+                // its own initializer if it has one, and default-initialized
+                // otherwise, which an interface-typed value cannot be.
+                if (ioArgIndex >= argCount && !fieldDeclRef.getDecl()->initExpr &&
+                    !_checkCanDefaultInitialize(fieldType, fromInitializerListExpr, outToExpr))
+                    return false;
+
                 Expr* coercedArg = nullptr;
                 bool argResult = _readValueFromInitializerList(
-                    getType(m_astBuilder, fieldDeclRef),
+                    fieldType,
                     outToExpr ? &coercedArg : nullptr,
                     fromInitializerListExpr,
                     ioArgIndex);
@@ -1970,8 +2022,9 @@ bool SemanticsVisitor::_coerce(
         }
     }
 
-    // nullptr_t can be cast into any pointer type.
-    if (as<NullPtrType>(fromType) && as<PtrType>(toType))
+    // nullptr_t can be cast into any pointer type, including the native
+    // pointer types that back `NativeRef<T>`.
+    if (as<NullPtrType>(fromType) && (as<PtrType>(toType) || as<NativeRefType>(toType)))
     {
         if (outCost)
         {
