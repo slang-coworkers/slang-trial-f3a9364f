@@ -958,6 +958,21 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
         }
         else
         {
+            // An interface-typed value cannot be default-initialized: the
+            // concrete type implementing the interface is not known, so
+            // there is no default value for it.
+            //
+            if (isInterfaceType(toType))
+            {
+                if (outToExpr)
+                {
+                    getSink()->diagnose(Diagnostics::CannotDefaultInitializeInterface{
+                        .type = toType,
+                        .initList = fromInitializerListExpr});
+                }
+                return false;
+            }
+
             // If there wasn't an initialization
             // expression to be found, then we need
             // to perform default initialization here.
@@ -1096,6 +1111,31 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
             }
             for (UInt ee = 0; ee < elementCount; ++ee)
             {
+                // An element that the initializer list runs out of
+                // arguments for is default-initialized, which is not
+                // possible for elements that would leave an
+                // interface-typed value without a concrete type.
+                //
+                if (ioArgIndex >= argCount)
+                {
+                    HashSet<Type*> isVisit;
+                    Type* interfaceType = nullptr;
+                    if (typeWouldDefaultInitializeInterface(
+                            m_astBuilder,
+                            toElementType,
+                            isVisit,
+                            &interfaceType))
+                    {
+                        if (outToExpr)
+                        {
+                            getSink()->diagnose(Diagnostics::CannotDefaultInitializeInterface{
+                                .type = interfaceType,
+                                .initList = fromInitializerListExpr});
+                        }
+                        return false;
+                    }
+                }
+
                 Expr* coercedArg = nullptr;
                 bool argResult = _readValueFromInitializerList(
                     toElementType,
@@ -1223,6 +1263,31 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
         for (Index ee = 0; ee < tupleType->getMemberCount(); ++ee)
         {
             auto elementType = tupleType->getMember(ee);
+
+            // A member that the initializer list runs out of arguments for
+            // is default-initialized, which is not possible when it would
+            // leave an interface-typed value without a concrete type.
+            //
+            if (ioArgIndex >= argCount)
+            {
+                HashSet<Type*> isVisit;
+                Type* interfaceType = nullptr;
+                if (typeWouldDefaultInitializeInterface(
+                        m_astBuilder,
+                        elementType,
+                        isVisit,
+                        &interfaceType))
+                {
+                    if (outToExpr)
+                    {
+                        getSink()->diagnose(Diagnostics::CannotDefaultInitializeInterface{
+                            .type = interfaceType,
+                            .initList = fromInitializerListExpr});
+                    }
+                    return false;
+                }
+            }
+
             Expr* coercedArg = nullptr;
             bool argResult = _readValueFromInitializerList(
                 elementType,
@@ -1253,6 +1318,31 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
             //
             if (auto baseStructType = findBaseStructType(m_astBuilder, toStructDeclRef))
             {
+                // A base type that the initializer list runs out of arguments
+                // for is default-initialized, which is not possible when it
+                // would leave an interface-typed value without a concrete
+                // type.
+                //
+                if (ioArgIndex >= argCount)
+                {
+                    HashSet<Type*> isVisit;
+                    Type* interfaceType = nullptr;
+                    if (typeWouldDefaultInitializeInterface(
+                            m_astBuilder,
+                            baseStructType,
+                            isVisit,
+                            &interfaceType))
+                    {
+                        if (outToExpr)
+                        {
+                            getSink()->diagnose(Diagnostics::CannotDefaultInitializeInterface{
+                                .type = interfaceType,
+                                .initList = fromInitializerListExpr});
+                        }
+                        return false;
+                    }
+                }
+
                 Expr* coercedArg = nullptr;
                 bool argResult = _readValueFromInitializerList(
                     baseStructType,
@@ -1278,9 +1368,37 @@ bool SemanticsVisitor::_readAggregateValueFromInitializerList(
                      toStructDeclRef,
                      MemberFilterStyle::Instance))
             {
+                auto fieldType = getType(m_astBuilder, fieldDeclRef);
+
+                // A field that the initializer list runs out of arguments
+                // for is filled from its own initializer if it has one, and
+                // default-initialized otherwise. Default-initialization is
+                // not possible when it would leave an interface-typed value
+                // without a concrete type.
+                //
+                if (ioArgIndex >= argCount && !fieldDeclRef.getDecl()->initExpr)
+                {
+                    HashSet<Type*> isVisit;
+                    Type* interfaceType = nullptr;
+                    if (typeWouldDefaultInitializeInterface(
+                            m_astBuilder,
+                            fieldType,
+                            isVisit,
+                            &interfaceType))
+                    {
+                        if (outToExpr)
+                        {
+                            getSink()->diagnose(Diagnostics::CannotDefaultInitializeInterface{
+                                .type = interfaceType,
+                                .initList = fromInitializerListExpr});
+                        }
+                        return false;
+                    }
+                }
+
                 Expr* coercedArg = nullptr;
                 bool argResult = _readValueFromInitializerList(
-                    getType(m_astBuilder, fieldDeclRef),
+                    fieldType,
                     outToExpr ? &coercedArg : nullptr,
                     fromInitializerListExpr,
                     ioArgIndex);

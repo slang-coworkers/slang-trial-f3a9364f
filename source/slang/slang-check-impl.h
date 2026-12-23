@@ -3596,6 +3596,17 @@ bool isUnsizedArrayType(Type* type);
 
 bool isInterfaceType(Type* type);
 
+// Would default-initializing a value of `type` default-initialize an
+// interface-typed (existential) value, which has no default value because
+// the concrete type implementing the interface cannot be known while
+// checking? When it would, `outInterfaceType` (if non-null) receives the
+// interface type at fault.
+bool typeWouldDefaultInitializeInterface(
+    ASTBuilder* astBuilder,
+    Type* type,
+    HashSet<Type*>& isVisit,
+    Type** outInterfaceType = nullptr);
+
 bool isImmutableBufferType(Type* type);
 
 // Check if `type` is nullable. An `Optional<T>` will occupy the same space as `T`, if `T`

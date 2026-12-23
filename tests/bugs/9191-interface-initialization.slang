@@ -30,7 +30,8 @@ struct HelperImpl2 : IHelper
 int testDirect(int val)
 {
     IHelper ret = { };
-//CHECK: ^* interface type 'IHelper' has no default value
+//CHECK:          ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:          ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
     return ret.getVal();
 }
 
@@ -38,6 +39,10 @@ int testDirect(int val)
 struct AggWithDefault
 {
     IHelper helper = { };
+//CHECK:             ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:             ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
+//CHECK:             ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:             ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
 }
 
 int testFieldDefault(int val)
@@ -56,7 +61,8 @@ struct Aggregate
 int testAggregate(int val)
 {
     Aggregate agg = { };
-//CHECK: ^* interface type 'IHelper' has no default value
+//CHECK:            ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:            ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
     return agg.x;
 }
 
@@ -67,6 +73,10 @@ struct Base
 }
 
 struct Derived : Base
+/*CHECK:
+                 ^^^^ support for inheritance is unstable and will be removed in future language versions, consider using composition instead
+       ^ candidate: Derived.init(IHelper, int)
+*/
 {
     int x;
 }
@@ -74,7 +84,10 @@ struct Derived : Base
 int testInherited(int val)
 {
     Derived d = { };
-//CHECK: ^* interface type 'IHelper' has no default value
+//CHECK:        ^ not enough arguments to call
+//CHECK:        ^ not enough arguments to call (got 0, expected 1)
+//CHECK:        ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:        ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
     return d.x;
 }
 
@@ -83,7 +96,8 @@ int testInherited(int val)
 int testArray(int val)
 {
     IHelper arr[2] = { HelperImpl1(val) };
-//CHECK: ^* interface type 'IHelper' has no default value
+//CHECK:             ^ cannot default-initialize a value of interface type 'IHelper'
+//CHECK:             ^ interface type 'IHelper' has no default value: the concrete type implementing it cannot be known here. Initialize the value from a concrete type, or leave the variable uninitialized
     return arr[0].getVal();
 }
 

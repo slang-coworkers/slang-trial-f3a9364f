@@ -2080,6 +2080,93 @@ bool isInterfaceType(Type* type)
     return false;
 }
 
+bool typeWouldDefaultInitializeInterface(
+    ASTBuilder* astBuilder,
+    Type* type,
+    HashSet<Type*>& isVisit,
+    Type** outInterfaceType)
+{
+    type = unwrapModifiedType(type);
+    if (!type)
+        return false;
+
+    // A pathological recursive type can generate endless fresh
+    // specializations, each a distinct `Type*`, so the visit set alone
+    // cannot stop the walk. The nesting-depth budget elsewhere in the
+    // checker diagnoses such types; stop descending before it does.
+    if (isVisit.getCount() >= kMaxTypeNestingDepth)
+        return false;
+
+    // Circular references cannot contribute a value that needs default
+    // initialization, so treat a type we are already visiting as clean.
+    if (isVisit.contains(type))
+        return false;
+    isVisit.add(type);
+
+    if (isInterfaceType(type))
+    {
+        if (outInterfaceType)
+            *outInterfaceType = type;
+        return true;
+    }
+
+    if (auto arrayType = as<ArrayExpressionType>(type))
+    {
+        if (arrayType->isUnsized())
+            return false;
+        return typeWouldDefaultInitializeInterface(
+            astBuilder,
+            arrayType->getElementType(),
+            isVisit,
+            outInterfaceType);
+    }
+
+    if (auto tupleType = as<TupleType>(type))
+    {
+        for (Index i = 0; i < tupleType->getMemberCount(); i++)
+        {
+            if (typeWouldDefaultInitializeInterface(
+                    astBuilder,
+                    tupleType->getMember(i),
+                    isVisit,
+                    outInterfaceType))
+                return true;
+        }
+        return false;
+    }
+
+    if (auto structDeclRef = isDeclRefTypeOf<StructDecl>(type))
+    {
+        if (auto baseStructType = findBaseStructType(astBuilder, structDeclRef))
+        {
+            if (typeWouldDefaultInitializeInterface(
+                    astBuilder,
+                    baseStructType,
+                    isVisit,
+                    outInterfaceType))
+                return true;
+        }
+
+        for (auto fieldDeclRef :
+             getMembersOfType<VarDecl>(astBuilder, structDeclRef, MemberFilterStyle::Instance))
+        {
+            // A field with its own initializer is filled from that
+            // initializer; only the remaining fields fall back to a
+            // default value.
+            if (fieldDeclRef.getDecl()->initExpr)
+                continue;
+
+            if (typeWouldDefaultInitializeInterface(
+                    astBuilder,
+                    getType(astBuilder, fieldDeclRef),
+                    isVisit,
+                    outInterfaceType))
+                return true;
+        }
+    }
+    return false;
+}
+
 EnumDecl* isEnumType(Type* type)
 {
     if (auto declRefType = as<DeclRefType>(type))
@@ -3069,6 +3156,19 @@ bool isDefaultInitializable(VarDeclBase* varDecl)
 {
     if (!DiagnoseIsAllowedInitExpr(varDecl, nullptr))
         return false;
+
+    // An interface-typed value has no default value: the concrete type
+    // implementing the interface cannot be known while checking, so
+    // synthesizing a default initializer for it is meaningless.
+    if (varDecl->type.type)
+    {
+        HashSet<Type*> isVisit;
+        if (typeWouldDefaultInitializeInterface(
+                varDecl->getASTBuilder(),
+                varDecl->type.type,
+                isVisit))
+            return false;
+    }
 
     // Find struct and modifiers associated with varDecl
     StructDecl* structDecl = as<StructDecl>(varDecl);
