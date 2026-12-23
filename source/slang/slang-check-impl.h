@@ -1909,6 +1909,16 @@ public:
         InitializerListExpr* fromInitializerListExpr,
         UInt& ioArgIndex);
 
+    /// Can a value of `type` be default-initialized? Returns false, with a
+    /// diagnostic at `fromInitializerListExpr` (unless `outToExpr` is null,
+    /// i.e. we are only probing), when default initialization would leave an
+    /// interface-typed value without its concrete type, which has no default
+    /// value.
+    bool _canDefaultInitialize(
+        Type* type,
+        InitializerListExpr* fromInitializerListExpr,
+        Expr** outToExpr);
+
     /// Coerce an initializer-list expression to a specific type.
     ///
     /// This reads one or more arguments from the initializer list
